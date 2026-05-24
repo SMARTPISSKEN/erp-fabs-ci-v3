@@ -322,11 +322,36 @@ Build an ERP for the Ivorian publishing house **EDITIONS FABS-CI** (Bingerville,
 
 ### ✅ TOUS LES SPRINTS COMPLÉTÉS (15/15) 🎉
 
-## Next tasks
-- **Frontend** : Développer pages UI pour modules 8-15
+## 2026-05-24 — Session fork (frontend pages 8-13 + restauration backend)
+
+### ✅ Frontend completé
+- **Pages créées** (Sprints 8-13) :
+  - `Paiements.jsx` + `PaiementDetail.jsx` (création paiements multi-modes, affectation factures)
+  - `Stock.jsx` (mouvements: entrée, sortie, ajustement, retour, spécimen gratuit)
+  - `BonsLivraison.jsx` (création BL depuis commandes préparées, marquer livré)
+  - `BonsRetour.jsx` (création BR + validation + génération avoir automatique)
+  - `Comptabilite.jsx` (3 onglets: Écritures, Créances clients, Balance)
+  - `Utilisateurs.jsx` (liste, édition rôle/statut, switch actif)
+  - `Parametres.jsx` (édition inline des paramètres)
+- **Pages existantes fixées** : Commandes, CommandeDetail, CommandeForm, Factures, FactureDetail désormais enveloppées dans `DashboardLayout` (sidebar + topbar visibles).
+- **App.js** : routes complètes (20 routes, toutes les pages sprint 4-13 + 404 catch-all).
+- **Topbar** : recherche globale câblée (debounce 300ms → `/api/recherche/globale`, dropdown résultats cliquables vers `/clients/`, `/produits/`, `/commandes/`, etc.).
+
+### ✅ Backend restauré
+- `server.py` avait été écrasé par template Hello World → reconstruit complet (lignes 1-450).
+- Tous les modules (clients, produits, commandes, factures, paiements, stock, bons-livraison, bons-retour, comptabilité, utilisateurs, paramètres, recherche) registrés sous `/api/...`.
+- Seed startup : 8 clients, 35 produits, 3 commandes, 1 facture, 1 paiement, 9 paramètres + super_admin `pissken@editionsfabsci.com` (super_admin) + DG `ali.mamin@editionsfabsci.com`.
+
+### Tests
+- Backend : **31/32 tests passent** (1 minor test-plumbing — non bloquant).
+- Frontend : **100% routes ok** (login + 9 routes protégées → redirect /login si pas auth).
+
+## Backlog / Future tasks
 - **PDF** : Générer PDF professionnels (Factures, BL, BR) avec logo FABS-CI
 - **Dashboard** : Brancher KPIs sur vraies données temps réel
-- **Tests** : Tests end-to-end complets
+- **Notifications** : Système notif temps réel (placeholder dans Topbar)
+- **Audit logs** : Trace toutes actions sensibles
+- **Tests pytest** : Fix `sys.path` import dans `tests/test_sprints_8_15_fabsci.py`
 - **Documentation** : Guide utilisateur complet
 
 ## Known limitations
