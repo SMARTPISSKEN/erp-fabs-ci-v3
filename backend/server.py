@@ -1,27 +1,26 @@
 """
-EDITIONS FABS-CI ERP — Backend (Sprint 0 + Sprint 1)
-- Emergent-managed Google Auth (session_id exchange → session_token cookie)
-- Pre-seeded profiles (super_admin AKE APPIA YVES DORIS, directeur_general ALI MAMIN)
-- Roles RBAC (super_admin, directeur_general, comptable, directeur_commercial,
-  gestionnaire_stock, responsable_magasinier, secretariat, service_logistique)
-
-REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+EDITIONS FABS-CI ERP — Backend
+- JWT-based email/password auth (PyJWT + bcrypt)
+- 8 roles RBAC
+- Sprints 4-15 modules
 """
-from fastapi import FastAPI, APIRouter, Request, Response, HTTPException, Header
 from dotenv import load_dotenv
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / ".env")
+
+from fastapi import FastAPI, APIRouter, Request, Response, HTTPException, Header
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
 from typing import Optional, List, Literal
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
 import os
 import uuid
 import logging
-import httpx
-
-ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / ".env")
+import bcrypt
+import jwt
 
 mongo_url = os.environ["MONGO_URL"]
 client = AsyncIOMotorClient(mongo_url)
@@ -36,8 +35,10 @@ logger = logging.getLogger("fabsci")
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-EMERGENT_SESSION_URL = "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data"
-SESSION_TTL_DAYS = 7
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_HOURS = 24  # ERP usage; long-lived for convenience
+MAX_FAILED_ATTEMPTS = 5
+LOCKOUT_MINUTES = 15
 
 ROLES = (
     "super_admin",
@@ -60,34 +61,21 @@ Role = Literal[
     "service_logistique",
 ]
 
-# Pre-assigned roles by email — applied on first Google login or via seed
-PRESEED_PROFILES = [
-    {
-        "email": "pissken@editionsfabsci.com",
-        "nom_complet": "AKE APPIA YVES DORIS",
-        "role": "super_admin",
-    },
-    {
-        "email": "ali.mamin@editionsfabsci.com",
-        "nom_complet": "ALI MAMIN",
-        "role": "directeur_general",
-    },
-]
-EMAIL_TO_ROLE = {p["email"].lower(): p for p in PRESEED_PROFILES}
-
 
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
-class Profile(BaseModel):
-    user_id: str
+class LoginIn(BaseModel):
     email: EmailStr
-    nom_complet: str
-    picture: Optional[str] = None
+    password: str
+
+
+class CreateUserIn(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=100)
+    nom_complet: str = Field(..., min_length=2, max_length=100)
     role: Role
     actif: bool = True
-    created_at: datetime
-    updated_at: datetime
 
 
 class ProfileOut(BaseModel):
@@ -99,8 +87,10 @@ class ProfileOut(BaseModel):
     actif: bool
 
 
-class SessionExchangeIn(BaseModel):
-    session_id: str
+class LoginOut(BaseModel):
+    user: ProfileOut
+    access_token: str
+    token_type: str = "bearer"
 
 
 # ---------------------------------------------------------------------------
@@ -110,35 +100,46 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def _get_token_from_request(request: Request, authorization: Optional[str]) -> Optional[str]:
-    """Cookie first, then Authorization Bearer as fallback."""
-    token = request.cookies.get("session_token")
-    if token:
-        return token
-    if authorization and authorization.lower().startswith("bearer "):
-        return authorization.split(" ", 1)[1].strip()
-    return None
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(plain: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def create_access_token(user_id: str, email: str) -> str:
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "exp": now_utc() + timedelta(hours=ACCESS_TOKEN_HOURS),
+        "type": "access",
+    }
+    return jwt.encode(payload, os.environ["JWT_SECRET"], algorithm=JWT_ALGORITHM)
 
 
 async def _resolve_user(request: Request, authorization: Optional[str]) -> dict:
-    """Validate session_token → return user profile dict (sans MongoDB _id)."""
-    token = await _get_token_from_request(request, authorization)
+    """Validate JWT from cookie or Authorization Bearer → return user dict."""
+    token = request.cookies.get("access_token")
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
     if not token:
         raise HTTPException(status_code=401, detail="Non authentifié")
 
-    session = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
-    if not session:
-        raise HTTPException(status_code=401, detail="Session invalide")
-
-    expires_at = session["expires_at"]
-    if isinstance(expires_at, str):
-        expires_at = datetime.fromisoformat(expires_at)
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at < now_utc():
+    try:
+        payload = jwt.decode(token, os.environ["JWT_SECRET"], algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Session expirée")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Token invalide")
 
-    user = await db.users.find_one({"user_id": session["user_id"]}, {"_id": 0})
+    if payload.get("type") != "access":
+        raise HTTPException(status_code=401, detail="Type de token invalide")
+
+    user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
     if not user:
         raise HTTPException(status_code=401, detail="Utilisateur introuvable")
     if not user.get("actif", True):
@@ -146,48 +147,84 @@ async def _resolve_user(request: Request, authorization: Optional[str]) -> dict:
     return user
 
 
+async def _check_brute_force(identifier: str) -> None:
+    record = await db.login_attempts.find_one({"identifier": identifier})
+    if not record:
+        return
+    if record.get("count", 0) >= MAX_FAILED_ATTEMPTS:
+        locked_until = record.get("locked_until")
+        if locked_until and isinstance(locked_until, str):
+            locked_until = datetime.fromisoformat(locked_until)
+        if locked_until and locked_until > now_utc():
+            raise HTTPException(
+                status_code=429,
+                detail=f"Trop de tentatives. Réessayez dans {int((locked_until - now_utc()).total_seconds() / 60) + 1} minutes.",
+            )
+
+
+async def _record_failed_attempt(identifier: str) -> None:
+    record = await db.login_attempts.find_one({"identifier": identifier})
+    new_count = (record.get("count", 0) if record else 0) + 1
+    update = {"identifier": identifier, "count": new_count, "last_attempt": now_utc().isoformat()}
+    if new_count >= MAX_FAILED_ATTEMPTS:
+        update["locked_until"] = (now_utc() + timedelta(minutes=LOCKOUT_MINUTES)).isoformat()
+    await db.login_attempts.update_one({"identifier": identifier}, {"$set": update}, upsert=True)
+
+
+async def _clear_failed_attempts(identifier: str) -> None:
+    await db.login_attempts.delete_one({"identifier": identifier})
+
+
 # ---------------------------------------------------------------------------
-# Startup — Seed profiles
+# Startup — Seed admin + collections
 # ---------------------------------------------------------------------------
 @app.on_event("startup")
-async def seed_profiles():
+async def startup():
+    # Indexes
     await db.users.create_index("user_id", unique=True)
     await db.users.create_index("email", unique=True)
-    await db.user_sessions.create_index("session_token", unique=True)
-    await db.user_sessions.create_index("expires_at")
+    await db.login_attempts.create_index("identifier", unique=True)
     await db.clients.create_index("client_id", unique=True)
     await db.clients.create_index("reference", unique=True)
     await db.clients.create_index([("nom", "text"), ("telephone", "text"), ("reference", "text")])
 
-    for p in PRESEED_PROFILES:
-        existing = await db.users.find_one({"email": p["email"].lower()}, {"_id": 0})
-        if existing:
-            # Make sure role stays in sync if the seed list changes
-            if existing.get("role") != p["role"] or existing.get("nom_complet") != p["nom_complet"]:
-                await db.users.update_one(
-                    {"email": p["email"].lower()},
-                    {"$set": {
-                        "role": p["role"],
-                        "nom_complet": p["nom_complet"],
-                        "updated_at": now_utc().isoformat(),
-                    }},
-                )
-            continue
+    # Seed super_admin from .env (idempotent)
+    admin_email = os.environ["ADMIN_EMAIL"].lower().strip()
+    admin_password = os.environ["ADMIN_PASSWORD"]
+    admin_name = os.environ.get("ADMIN_NAME", "Super Admin")
+
+    existing = await db.users.find_one({"email": admin_email})
+    if existing is None:
         await db.users.insert_one({
             "user_id": f"user_{uuid.uuid4().hex[:12]}",
-            "email": p["email"].lower(),
-            "nom_complet": p["nom_complet"],
-            "role": p["role"],
+            "email": admin_email,
+            "nom_complet": admin_name,
+            "password_hash": hash_password(admin_password),
+            "role": "super_admin",
             "actif": True,
             "picture": None,
             "created_at": now_utc().isoformat(),
             "updated_at": now_utc().isoformat(),
         })
-        logger.info("Seeded profile: %s (%s)", p["email"], p["role"])
+        logger.info("Seeded super_admin: %s", admin_email)
+    else:
+        # Resync password if changed in .env
+        if not verify_password(admin_password, existing.get("password_hash", "")):
+            await db.users.update_one(
+                {"email": admin_email},
+                {"$set": {
+                    "password_hash": hash_password(admin_password),
+                    "role": "super_admin",
+                    "nom_complet": admin_name,
+                    "actif": True,
+                    "updated_at": now_utc().isoformat(),
+                }},
+            )
+            logger.info("Resynced super_admin password from .env: %s", admin_email)
 
     # Seed clients (idempotent) — Sprint 4
     from clients_module import seed_clients
-    owner = await db.users.find_one({"email": "pissken@editionsfabsci.com"}, {"_id": 0})
+    owner = await db.users.find_one({"email": admin_email}, {"_id": 0})
     if owner:
         n = await seed_clients(db, owner["user_id"])
         if n:
@@ -202,7 +239,7 @@ async def seed_profiles():
     await db.produits.create_index("product_id", unique=True)
     await db.produits.create_index("reference", unique=True)
 
-    # Seed commandes (idempotent) — Sprint 6
+    # Seed commandes — Sprint 6
     from commandes_module import seed_commandes
     if owner:
         c = await seed_commandes(db, owner["user_id"])
@@ -212,7 +249,7 @@ async def seed_profiles():
     await db.commandes.create_index("reference", unique=True)
     await db.commande_lignes.create_index("commande_id")
 
-    # Seed factures (idempotent) — Sprint 7
+    # Seed factures — Sprint 7
     from factures_module import seed_factures
     if owner:
         f = await seed_factures(db, owner["user_id"])
@@ -222,7 +259,7 @@ async def seed_profiles():
     await db.factures.create_index("reference", unique=True)
     await db.facture_lignes.create_index("facture_id")
 
-    # Seed paiements (idempotent) — Sprint 8
+    # Seed paiements — Sprint 8
     from paiements_module import seed_paiements
     if owner:
         p = await seed_paiements(db, owner["user_id"])
@@ -233,7 +270,7 @@ async def seed_profiles():
     await db.affectations_paiement.create_index("paiement_id")
     await db.affectations_paiement.create_index("facture_id")
 
-    # Stock & BL indexes — Sprint 9 & 10
+    # Stock & BL — Sprint 9, 10
     from stock_module import seed_mouvements_stock
     from bons_livraison_module import seed_bons_livraison
     if owner:
@@ -247,9 +284,9 @@ async def seed_profiles():
     if owner:
         await seed_bons_retour(db, owner["user_id"])
         await seed_comptabilite(db, owner["user_id"])
-        p = await seed_parametres(db)
-        if p:
-            logger.info("Seeded %d paramètres", p)
+        n = await seed_parametres(db)
+        if n:
+            logger.info("Seeded %d paramètres", n)
 
 
 @app.on_event("shutdown")
@@ -258,7 +295,7 @@ async def shutdown():
 
 
 # ---------------------------------------------------------------------------
-# Routes
+# Auth Routes
 # ---------------------------------------------------------------------------
 @api.get("/")
 async def root():
@@ -270,93 +307,44 @@ async def health():
     return {"status": "ok", "time": now_utc().isoformat()}
 
 
-@api.post("/auth/session")
-async def auth_session(payload: SessionExchangeIn, response: Response):
-    """
-    Exchange session_id (from #session_id=... URL fragment) for a session_token.
-    Calls Emergent's session-data endpoint server-side ONLY.
-    """
-    if not payload.session_id:
-        raise HTTPException(status_code=400, detail="session_id manquant")
+@api.post("/auth/login", response_model=LoginOut)
+async def auth_login(payload: LoginIn, request: Request, response: Response):
+    email = payload.email.lower().strip()
+    client_ip = request.client.host if request.client else "unknown"
+    identifier = f"{client_ip}:{email}"
 
-    async with httpx.AsyncClient(timeout=15.0) as http:
-        try:
-            r = await http.get(
-                EMERGENT_SESSION_URL,
-                headers={"X-Session-ID": payload.session_id},
-            )
-        except httpx.HTTPError as exc:
-            logger.exception("Emergent auth failed: %s", exc)
-            raise HTTPException(status_code=502, detail="Auth provider unreachable")
+    await _check_brute_force(identifier)
 
-    if r.status_code != 200:
-        logger.warning("Emergent auth rejected: %s %s", r.status_code, r.text)
-        raise HTTPException(status_code=401, detail="Session Google invalide")
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(payload.password, user.get("password_hash", "")):
+        await _record_failed_attempt(identifier)
+        raise HTTPException(status_code=401, detail="Email ou mot de passe incorrect")
 
-    data = r.json()
-    email = (data.get("email") or "").lower().strip()
-    name = data.get("name") or email.split("@")[0]
-    picture = data.get("picture")
-    session_token = data["session_token"]
+    if not user.get("actif", True):
+        raise HTTPException(status_code=403, detail="Compte désactivé")
 
-    if not email:
-        raise HTTPException(status_code=400, detail="Email Google manquant")
-
-    # Upsert user, preserving pre-seeded role if it exists
-    existing = await db.users.find_one({"email": email}, {"_id": 0})
-    if existing:
-        await db.users.update_one(
-            {"email": email},
-            {"$set": {
-                "picture": picture or existing.get("picture"),
-                "updated_at": now_utc().isoformat(),
-            }},
-        )
-        user = await db.users.find_one({"email": email}, {"_id": 0})
-    else:
-        # Default role for unknown Google users: secretariat (lowest privilege).
-        # Pre-seed list override (in case the seed runs after first login)
-        seed_match = EMAIL_TO_ROLE.get(email)
-        new_user = {
-            "user_id": f"user_{uuid.uuid4().hex[:12]}",
-            "email": email,
-            "nom_complet": seed_match["nom_complet"] if seed_match else name,
-            "role": seed_match["role"] if seed_match else "secretariat",
-            "actif": True,
-            "picture": picture,
-            "created_at": now_utc().isoformat(),
-            "updated_at": now_utc().isoformat(),
-        }
-        await db.users.insert_one(new_user)
-        user = new_user
-
-    expires_at = now_utc() + timedelta(days=SESSION_TTL_DAYS)
-    await db.user_sessions.insert_one({
-        "user_id": user["user_id"],
-        "session_token": session_token,
-        "created_at": now_utc().isoformat(),
-        "expires_at": expires_at.isoformat(),
-    })
+    await _clear_failed_attempts(identifier)
+    token = create_access_token(user["user_id"], user["email"])
 
     response.set_cookie(
-        key="session_token",
-        value=session_token,
+        key="access_token",
+        value=token,
         httponly=True,
         secure=True,
         samesite="none",
+        max_age=ACCESS_TOKEN_HOURS * 3600,
         path="/",
-        max_age=SESSION_TTL_DAYS * 24 * 60 * 60,
     )
 
-    return {
-        "user_id": user["user_id"],
-        "email": user["email"],
-        "nom_complet": user["nom_complet"],
-        "role": user["role"],
-        "actif": user.get("actif", True),
-        "picture": user.get("picture"),
-        "session_token": session_token,
-    }
+    user.pop("_id", None)
+    user.pop("password_hash", None)
+    return LoginOut(user=ProfileOut(**user), access_token=token)
+
+
+@api.post("/auth/logout")
+async def auth_logout(response: Response):
+    response.delete_cookie(key="access_token", path="/", samesite="none", secure=True)
+    return {"ok": True}
 
 
 @api.get("/auth/me", response_model=ProfileOut)
@@ -365,22 +353,76 @@ async def auth_me(request: Request, authorization: Optional[str] = Header(defaul
     return ProfileOut(**user)
 
 
-@api.post("/auth/logout")
-async def auth_logout(request: Request, response: Response, authorization: Optional[str] = Header(default=None)):
-    token = await _get_token_from_request(request, authorization)
-    if token:
-        await db.user_sessions.delete_one({"session_token": token})
-    response.delete_cookie(key="session_token", path="/", samesite="none", secure=True)
-    return {"ok": True}
+@api.post("/auth/create-user", response_model=ProfileOut, status_code=201)
+async def auth_create_user(
+    payload: CreateUserIn,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+):
+    """Super admin creates a new user with an initial password."""
+    me = await _resolve_user(request, authorization)
+    if me["role"] != "super_admin":
+        raise HTTPException(status_code=403, detail="Accès réservé au super_admin")
+
+    email = payload.email.lower().strip()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        raise HTTPException(status_code=409, detail="Email déjà utilisé")
+
+    new_user = {
+        "user_id": f"user_{uuid.uuid4().hex[:12]}",
+        "email": email,
+        "nom_complet": payload.nom_complet,
+        "password_hash": hash_password(payload.password),
+        "role": payload.role,
+        "actif": payload.actif,
+        "picture": None,
+        "created_at": now_utc().isoformat(),
+        "updated_at": now_utc().isoformat(),
+    }
+    await db.users.insert_one(new_user)
+    new_user.pop("_id", None)
+    new_user.pop("password_hash", None)
+    return ProfileOut(**new_user)
+
+
+class PasswordChangeIn(BaseModel):
+    new_password: str = Field(..., min_length=6, max_length=100)
+
+
+@api.post("/auth/change-password/{user_id}", response_model=ProfileOut)
+async def auth_change_password(
+    user_id: str,
+    payload: PasswordChangeIn,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+):
+    """Super admin resets any user's password. Other users can only change their own."""
+    me = await _resolve_user(request, authorization)
+    if me["role"] != "super_admin" and me["user_id"] != user_id:
+        raise HTTPException(status_code=403, detail="Vous ne pouvez modifier que votre mot de passe")
+
+    user = await db.users.find_one({"user_id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+
+    await db.users.update_one(
+        {"user_id": user_id},
+        {"$set": {"password_hash": hash_password(payload.new_password), "updated_at": now_utc().isoformat()}},
+    )
+
+    user["password_hash"] = "***"
+    user.pop("_id", None)
+    user.pop("password_hash", None)
+    return ProfileOut(**user)
 
 
 @api.get("/profiles", response_model=List[ProfileOut])
 async def list_profiles(request: Request, authorization: Optional[str] = Header(default=None)):
-    """Super admin only — list all profiles."""
     me = await _resolve_user(request, authorization)
     if me["role"] != "super_admin":
         raise HTTPException(status_code=403, detail="Accès réservé au super administrateur")
-    docs = await db.users.find({}, {"_id": 0}).to_list(500)
+    docs = await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(500)
     return [ProfileOut(**d) for d in docs]
 
 
@@ -391,7 +433,7 @@ async def profile_me(request: Request, authorization: Optional[str] = Header(def
 
 
 # ---------------------------------------------------------------------------
-# Sprint 3 — Dashboard dynamique (mocked demo data, role-aware)
+# Module routers
 # ---------------------------------------------------------------------------
 from dashboard_data import build_dashboard_payload  # noqa: E402
 from clients_module import build_clients_router  # noqa: E402
@@ -413,47 +455,25 @@ async def dashboard_stats(request: Request, authorization: Optional[str] = Heade
     return build_dashboard_payload(me["role"])
 
 
-# Sprint 4 — Module Clients
 api.include_router(build_clients_router(db, _resolve_user))
-
-# Sprint 5 — Module Produits
 api.include_router(build_products_router(db, _resolve_user))
-
-# Sprint 6 — Module Commandes
 api.include_router(build_commandes_router(db, _resolve_user))
-
-# Sprint 7 — Module Factures
 api.include_router(build_factures_router(db, _resolve_user))
-
-# Sprint 8 — Module Paiements
 api.include_router(build_paiements_router(db, _resolve_user))
-
-# Sprint 9 — Module Stock
 api.include_router(build_stock_router(db, _resolve_user))
-
-# Sprint 10 — Module Bons de Livraison
 api.include_router(build_bons_livraison_router(db, _resolve_user))
-
-# Sprint 11 — Module Bons de Retour
 api.include_router(build_bons_retour_router(db, _resolve_user))
-
-# Sprint 12 — Module Comptabilité
 api.include_router(build_comptabilite_router(db, _resolve_user))
-
-# Sprint 13 — Module Administration (Utilisateurs + Paramètres)
 api.include_router(build_utilisateurs_router(db, _resolve_user))
 api.include_router(build_parametres_router(db, _resolve_user))
-
-# Sprint 15 — Recherche Globale
 api.include_router(build_recherche_router(db, _resolve_user))
 
 
-# Register router & CORS
 app.include_router(api)
 
+# CORS
 _cors_env = os.environ.get("CORS_ORIGINS", "*").strip()
 if _cors_env == "*":
-    # Credentials + wildcard is rejected by browsers; use a permissive regex.
     app.add_middleware(
         CORSMiddleware,
         allow_credentials=True,

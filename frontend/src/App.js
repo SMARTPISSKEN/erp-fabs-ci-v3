@@ -1,9 +1,8 @@
-import { useLocation, BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import "@/App.css";
 import { AuthProvider } from "./hooks/useAuth";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
-import AuthCallback from "./pages/AuthCallback";
 import NotFound from "./pages/NotFound";
 import Clients from "./pages/Clients";
 import ClientDetail from "./pages/ClientDetail";
@@ -26,10 +25,6 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import { Toaster } from "sonner";
 
 function AppRouter() {
-  const location = useLocation();
-  if (location.hash?.includes("session_id=")) {
-    return <AuthCallback />;
-  }
   return (
     <Routes>
       <Route path="/" element={<Navigate to="/dashboard" replace />} />

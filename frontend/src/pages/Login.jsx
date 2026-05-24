@@ -1,12 +1,29 @@
-import { useSearchParams, Navigate } from "react-router-dom";
+import { useState } from "react";
+import { Navigate, useNavigate } from "react-router-dom";
+import { Mail, Lock, Loader2 } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
 import Logo from "../components/Logo";
 import { COMPANY } from "../constants/company";
 
+function formatApiErrorDetail(detail) {
+  if (detail == null) return "Une erreur est survenue. Veuillez réessayer.";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail))
+    return detail
+      .map((e) => (e && typeof e.msg === "string" ? e.msg : JSON.stringify(e)))
+      .filter(Boolean)
+      .join(" ");
+  if (detail && typeof detail.msg === "string") return detail.msg;
+  return String(detail);
+}
+
 export default function Login() {
-  const { user, isLoading } = useAuth();
-  const [params] = useSearchParams();
-  const errorParam = params.get("error");
+  const { user, isLoading, login } = useAuth();
+  const navigate = useNavigate();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   if (isLoading) {
     return (
@@ -17,17 +34,26 @@ export default function Login() {
   }
   if (user) return <Navigate to="/dashboard" replace />;
 
-  const handleGoogleLogin = () => {
-    // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
-    const redirectUrl = window.location.origin + "/dashboard";
-    window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(
-      redirectUrl
-    )}`;
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+    if (!email || !password) {
+      setError("Email et mot de passe requis");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await login(email.trim().toLowerCase(), password);
+      navigate("/dashboard", { replace: true });
+    } catch (err) {
+      setError(formatApiErrorDetail(err.response?.data?.detail) || err.message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <div className="min-h-screen relative overflow-hidden bg-gradient-to-br from-[#0A2540] via-[#0a2540] to-[#040f1a] flex items-center justify-center px-4">
-      {/* decorative grid background */}
       <div
         aria-hidden
         className="absolute inset-0 opacity-[0.07] pointer-events-none"
@@ -37,7 +63,6 @@ export default function Login() {
           backgroundSize: "44px 44px",
         }}
       />
-      {/* orange accent blob */}
       <div
         aria-hidden
         className="absolute -top-32 -right-32 w-96 h-96 rounded-full blur-3xl opacity-30"
@@ -55,35 +80,68 @@ export default function Login() {
           </p>
         </div>
 
-        <div className="space-y-5">
+        <form className="space-y-5" onSubmit={handleSubmit}>
           <h1 className="text-2xl font-bold text-[#0A2540] tracking-tight text-center">
             Connexion à votre espace
           </h1>
-          <p className="text-sm text-gray-600 text-center -mt-2">
-            Connectez-vous avec votre compte Google professionnel.
-          </p>
 
-          {errorParam && (
+          {error && (
             <div
               data-testid="login-error"
               className="bg-red-50 border border-[#C62828]/30 text-[#C62828] text-sm rounded-lg px-4 py-3"
             >
-              Échec de la connexion. Veuillez réessayer.
+              {error}
             </div>
           )}
 
-          <button
-            data-testid="login-google-btn"
-            onClick={handleGoogleLogin}
-            className="w-full bg-[#FF6200] hover:bg-[#E65800] active:bg-[#CC4F00] transition-colors text-white py-3 rounded-lg font-semibold flex items-center justify-center gap-3 shadow-md hover:shadow-lg"
-          >
-            <svg width="20" height="20" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-              <path
-                fill="#FFFFFF"
-                d="M44.5 20H24v8.5h11.7C34.7 33 30.1 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3 0 5.7 1.1 7.8 2.9l6-6C34.5 5.5 29.5 3.5 24 3.5 12.7 3.5 3.5 12.7 3.5 24S12.7 44.5 24 44.5c11 0 20-7.5 20-20 0-1.5-.2-3-.5-4.5z"
+          <div>
+            <label className="text-sm font-medium text-[#0A2540] mb-1.5 block">Email</label>
+            <div className="relative">
+              <Mail className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input
+                data-testid="login-email-input"
+                type="email"
+                placeholder="vous@editionsfabsci.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete="email"
+                required
+                className="w-full pl-9 pr-3 py-2.5 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FF6200]/40 focus:border-[#FF6200] text-[#0A2540]"
               />
-            </svg>
-            Se connecter avec Google
+            </div>
+          </div>
+
+          <div>
+            <label className="text-sm font-medium text-[#0A2540] mb-1.5 block">Mot de passe</label>
+            <div className="relative">
+              <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input
+                data-testid="login-password-input"
+                type="password"
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                required
+                className="w-full pl-9 pr-3 py-2.5 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FF6200]/40 focus:border-[#FF6200] text-[#0A2540]"
+              />
+            </div>
+          </div>
+
+          <button
+            data-testid="login-submit-btn"
+            type="submit"
+            disabled={submitting}
+            className="w-full bg-[#FF6200] hover:bg-[#E65800] active:bg-[#CC4F00] disabled:opacity-60 disabled:cursor-not-allowed transition-colors text-white py-3 rounded-lg font-semibold flex items-center justify-center gap-3 shadow-md hover:shadow-lg"
+          >
+            {submitting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Connexion…
+              </>
+            ) : (
+              "Se connecter"
+            )}
           </button>
 
           <div className="pt-2 border-t border-gray-100">
@@ -91,7 +149,7 @@ export default function Login() {
               {COMPANY.nom} · {COMPANY.dg} (DG)
             </p>
           </div>
-        </div>
+        </form>
       </div>
 
       <p

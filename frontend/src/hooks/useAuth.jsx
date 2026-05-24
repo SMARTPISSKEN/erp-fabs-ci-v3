@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useContext, createContext } from "rea
 import axios from "axios";
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
-const TOKEN_KEY = "fabsci_session_token";
+const TOKEN_KEY = "fabsci_access_token";
 
 export const tokenStore = {
   get: () => (typeof window === "undefined" ? null : localStorage.getItem(TOKEN_KEY)),
@@ -44,14 +44,17 @@ export function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    // CRITICAL: if returning from OAuth callback, skip /me check
-    // AuthCallback will exchange the session_id and establish the session first.
-    if (typeof window !== "undefined" && window.location.hash?.includes("session_id=")) {
-      setLoading(false);
-      return;
-    }
     checkAuth();
   }, [checkAuth]);
+
+  const login = useCallback(async (email, password) => {
+    const r = await axios.post(`${API}/auth/login`, { email, password });
+    if (r.data?.access_token) {
+      tokenStore.set(r.data.access_token);
+    }
+    setUser(r.data.user);
+    return r.data.user;
+  }, []);
 
   const logout = useCallback(async () => {
     try {
@@ -65,7 +68,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthCtx.Provider value={{ user, isLoading, role: user?.role, setUser, refresh: checkAuth, logout }}>
+    <AuthCtx.Provider value={{ user, isLoading, role: user?.role, setUser, refresh: checkAuth, login, logout }}>
       {children}
     </AuthCtx.Provider>
   );
