@@ -10,7 +10,7 @@ import DuplicateWarning from "./DuplicateWarning";
 
 const ClientSchema = z.object({
   nom: z.string().min(2, "Nom trop court").max(120),
-  type_client: z.enum(["librairie", "ecole", "particulier", "distributeur"]),
+  type_client: z.enum(["librairie", "ecole", "particulier", "distributeur", "representant"]),
   telephone: z.string().max(40).optional().or(z.literal("")),
   email: z.string().email("Email invalide").optional().or(z.literal("")),
   adresse: z.string().max(240).optional().or(z.literal("")),

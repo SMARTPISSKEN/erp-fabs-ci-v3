@@ -31,7 +31,7 @@ WRITE_ROLES = {
     "directeur_commercial", "secretariat",
 }
 
-ClientType = Literal["librairie", "ecole", "particulier", "distributeur"]
+ClientType = Literal["librairie", "ecole", "particulier", "distributeur", "representant"]
 
 
 def _ensure(condition: bool, status: int, detail: str) -> None:

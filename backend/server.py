@@ -231,11 +231,14 @@ async def startup():
             logger.info("Seeded %d clients", n)
 
     # Seed produits (idempotent) — Sprint 5
-    from products_module import seed_products
+    from products_module import seed_products, seed_real_products
     if owner:
         m = await seed_products(db, owner["user_id"])
         if m:
             logger.info("Seeded %d produits", m)
+        n_real = await seed_real_products(db, owner["user_id"])
+        if n_real:
+            logger.info("Seeded %d produits réels du catalogue FABS-CI", n_real)
     await db.produits.create_index("product_id", unique=True)
     await db.produits.create_index("reference", unique=True)
 

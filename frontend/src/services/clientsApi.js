@@ -7,6 +7,7 @@ export const TYPE_CLIENTS = [
   { value: "ecole",        label: "École",        color: "#FFFFFF", bg: "#2E7D32" },
   { value: "particulier",  label: "Particulier",  color: "#0A2540", bg: "#E5E7EB" },
   { value: "distributeur", label: "Distributeur", color: "#FFFFFF", bg: "#FF6200" },
+  { value: "representant", label: "Représentant", color: "#FFFFFF", bg: "#7C3AED" },
 ];
 
 export const TYPE_COLOR = Object.fromEntries(
